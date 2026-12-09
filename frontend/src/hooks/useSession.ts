@@ -13,9 +13,22 @@ export function useSession() {
       if (active) setSession(user)
     }).catch(() => { if (active) setSession(null) }).finally(() => { if (active) setChecking(false) })
     const onExpired = () => { setSession(null); setExpired(true) }
+    const onPageShow = (event: PageTransitionEvent) => {
+      if (event.persisted) api<Session>('/auth/me').then(user => { if (active) setSession(user) }).catch(() => { if (active) setSession(null) })
+    }
+    window.addEventListener('pageshow', onPageShow)
     window.addEventListener('tripshield-session-expired', onExpired)
-    return () => { active = false; window.removeEventListener('tripshield-session-expired', onExpired) }
+    return () => { active = false; window.removeEventListener('pageshow', onPageShow); window.removeEventListener('tripshield-session-expired', onExpired) }
   }, [])
+  useEffect(() => {
+    if (!session?.expiresAt) return
+    const expire = () => {
+      if (Date.now() >= Date.parse(session.expiresAt!)) { setSession(null); setExpired(true) }
+    }
+    expire()
+    const timer = window.setInterval(expire, 1000)
+    return () => window.clearInterval(timer)
+  }, [session])
   async function authenticate(mode: 'login' | 'register', details: { name: string; email: string; password: string }) {
     const user = await api<Session>('/auth/' + mode, { method: 'POST', body: JSON.stringify(details) })
     setSession(user); setExpired(false)

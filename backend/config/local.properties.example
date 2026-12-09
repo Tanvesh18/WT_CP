@@ -8,7 +8,8 @@ spring.datasource.password=
 tripshield.coordinator.email=coordinator@example.com
 tripshield.coordinator.password=change-this-password
 
-# Optional SMTP alert when a traveler requests help.
+# Optional SMTP delivery for booking requests to the coordinator email above.
+# Help requests are sent to tripshield.alert.to.
 # tripshield.alert.to=coordinator@example.com
 # spring.mail.host=smtp.example.com
 # spring.mail.port=587

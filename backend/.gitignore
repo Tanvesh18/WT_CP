@@ -34,4 +34,6 @@ build/
 .vscode/
 /config/test-secrets.properties
 /config/demo-secrets.properties
+/config/demo-email.properties
+/config/demo-before-flight-amount-v4.sql
 /config/test-preservation.sql

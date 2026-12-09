@@ -4,9 +4,9 @@ TripShield is a college project for corporate travel planning and disruption res
 
 ## Demo and normal mode parity
 
-Both modes run the same Spring Boot jar, React frontend, API controllers, entities, migrations, role rules, and trip/recovery workflows. The profile changes the database and external integrations, not the application implementation. Demo forces labeled simulated flight schedules and disables SMTP delivery. Normal mode uses Duffel when configured; without a token, or if Duffel search fails, it returns **labeled DEMO schedules** under the existing fallback contract. Simulated results are never live availability. The normal database does not receive demo seed records or demo accounts.
+Both modes run the same Spring Boot jar, React frontend, API controllers, entities, migrations, role rules, and trip/recovery workflows. The profile changes the database and external integrations, not the application implementation. Demo forces labeled simulated flight schedules and disables SMTP delivery unless explicitly enabled. Normal mode uses Duffel when configured; without a token, or if Duffel search fails, it returns **labeled DEMO schedules** under the existing fallback contract. Simulated results are never live availability. The normal database does not receive demo seed records or demo accounts.
 
-For an isolated normal-profile verification, the same frontend was pointed at a local-profile backend connected to an empty schema-only clone of `tripshield`. The same two Playwright tests passed in both modes. The real development database was never used for application startup or browser writes. Its schema currently has one extra, unused `recovery_proposal` table and Flyway V3 history entry from an incomplete prior attempt; the repository contains migrations V1 and V2 only. All shared application tables and columns match the demo schema. Flyway starts against the cloned schema with a future-version warning. Do not remove or alter that development table/history without reviewing a backup and approving the operation. The table had zero rows at the read-only check on 2026-10-29.
+The separate development `tripshield` database contains an older V3 Flyway history entry for `recovery_proposal` whose migration file is absent from the repository. The new V4 flight-price migration has been applied to the demo database, but not to that development database. Before starting the new backend against development, back it up and reconcile the missing V3 migration; Flyway validation can reject a missing earlier migration once V4 is available. Do not delete or alter the existing V3 history or table without reviewing that backup.
 
 The interface uses a shared responsive visual system across both roles. The coordinator overview prioritizes trips that need action; the traveler workspace shows trip status and an expandable notification inbox. In recovery, the recommendation is computed from the returned options by fewest downstream itinerary conflicts, then arrival timing and price. Coordinators review the affected item and proposed replacement before confirming an itinerary change. The recommendation and comparison use application data; they are not live booking promises.
 
@@ -66,6 +66,17 @@ npm.cmd run dev -- --host 127.0.0.1 --port 15174 --strictPort
 
 Open `http://127.0.0.1:15174`. The demo coordinator is `coordinator@demo.tripshield.test`. Traveler accounts are `maya@demo.tripshield.test`, `arjun@demo.tripshield.test`, and `nisha@demo.tripshield.test`. The coordinator and traveler passwords are stored only in ignored `backend/config/demo-secrets.properties`; open that file locally to sign in. Do not put the passwords in screenshots or terminal logs. The demo runs without Duffel or SMTP credentials. `GET http://127.0.0.1:18084/api/demo/identity` must return `DEMO` and `tripshield_demo` before seeding or resetting.
 
+To opt in to Gmail alerts for new traveler booking requests, copy `backend/config/demo-email.properties.example` to the ignored file `backend/config/demo-email.properties`, then edit it locally:
+
+```properties
+demo.booking-email.enabled=true
+demo.booking-email.to=real-recipient@example.com
+demo.mail.username=your-account@gmail.com
+demo.mail.app-password=your-gmail-app-password
+```
+
+Replace the example addresses and enter the Gmail App Password locally, without spaces. Gmail SMTP uses `smtp.gmail.com:587` with STARTTLS. Restart the demo backend after editing. The coordinator login remains `coordinator@demo.tripshield.test`; the separate `demo.booking-email.to` address receives the alerts. The demo outbox worker sends only booking alerts for that address, typically within 30 seconds, and retries delivery failures. Requests made while email is disabled are saved but their skipped emails are not sent later. Leave `demo.booking-email.enabled=false` or omit the file to keep email disabled. Do not commit or share the local file.
+
 The starting state has four fictional itineraries, all dated relative to the reset day:
 
 | Scenario | Traveler and route | Initial state |
@@ -100,7 +111,7 @@ When `tripshield.duffel.token` is empty, flight search automatically uses determ
 
 Demo routes run in both directions: PNQ–DEL, PNQ–BOM, BOM–DEL, BLR–DEL, BLR–HYD, HYD–DEL, BOM–DXB, DEL–DXB, BOM–LHR, and DEL–LHR. Each supported route offers several daily nonstop schedules using airport time zones and estimated fares. An unsupported route returns no invented flights; choose a listed route for the demonstration. Flight cancellation and severe weather can produce replacement schedules, including the next day when the trip window permits. Hotel and transport replacements remain simulated planning choices. No Duffel or SMTP credentials are needed for this workflow.
 
-Help requests create a durable email outbox entry in the same transaction as the check-in. A worker sends configured SMTP alerts after commit with retries. Without SMTP, check-in remains saved and the outbox entry is skipped. In-app traveler notifications persist for approvals, rejections, cancellations, disruptions, and itinerary changes.
+Traveler booking requests appear in the coordinator's in-app notifications and queue an email to the configured booking recipient. Help requests queue an email to the configured alert address in normal mode. A worker sends configured SMTP alerts after commit with retries. Without SMTP credentials, the request or check-in remains saved and the email is skipped; demo booking emails require the opt-in configuration above. In-app traveler notifications persist for approvals, rejections, cancellations, disruptions, and itinerary changes.
 
 ## API
 
@@ -130,7 +141,7 @@ Creation accepts optional `travelerUserId` for coordinator assignment, `estimate
 
 ## Migrations and tests
 
-`V1__legacy_schema.sql` creates legacy tables in a fresh schema. Existing nonempty schemas are baselined at V1; `V2__secure_workflows.sql` adds ownership, budget, audit, invitation, idempotency, notification, and outbox structures without deleting legacy rows. Fresh-schema migration is verified on `tripshield_test`; development-row preservation has not been independently compared before and after. See `docs/TRIPSHIELD_AUDIT.md` for the recorded development-schema startup incident.
+`V1__legacy_schema.sql` creates legacy tables in a fresh schema. Existing nonempty schemas are baselined at V1; `V2__secure_workflows.sql` adds ownership, budget, audit, invitation, idempotency, notification, and outbox structures. V4 validates existing flight prices and converts `trip_item.flight_amount` to `DECIMAL(38,10)` only if every value can be represented exactly. Database columns already use `BIGINT` for identifiers, `INT` for counts, `DECIMAL` for monetary amounts, `DATE` for trip dates, `DATETIME(6)` for timestamps, and `TEXT` for larger text and JSON. Names, email addresses, status labels, provider identifiers, and other variable-length text remain `VARCHAR`. Provider offer-expiry values are still stored as ISO timestamp strings; converting those needs separate timezone-aware handling. See `docs/TRIPSHIELD_AUDIT.md` for the earlier development-schema history.
 
 Backend integration tests are pinned to `jdbc:mysql://127.0.0.1:3306/tripshield_test` as `tripshield_test_app` with grants only on that schema. Store its password in ignored `backend/config/test-secrets.properties`. Maven tests activate **test** explicitly, and a test-classpath startup guard rejects Spring Boot test contexts unless **test** is the only active profile and the datasource URL and user match the isolated schema. The guard runs before database beans initialize. The application also guards explicit test-profile launches. Duffel and SMTP are mocked in automated tests; offline demo flight search and recovery are exercised without a provider. `mvn.cmd test` changes only the isolated test schema; it never needs the development schema.
 

@@ -78,6 +78,7 @@ class TripShieldIntegrationTest {
     @Autowired NotificationOutboxRepository outbox;
     @Autowired EmailAlerts emailAlerts;
     @Autowired DemoFlights demoFlights;
+    @Autowired javax.sql.DataSource dataSource;
 
     @MockitoSpyBean FlightController flights;
     @MockitoBean JavaMailSender mailSender;
@@ -93,6 +94,27 @@ class TripShieldIntegrationTest {
         trips.deleteAll();
         sessions.deleteAll();
         users.deleteAll();
+    }
+
+    @Test
+    void flightAmountMigrationPreservesExistingDecimalValues() throws Exception {
+        try (var connection = dataSource.getConnection(); var sql = connection.createStatement()) {
+            try {
+                sql.execute("CREATE TEMPORARY TABLE trip_item (id BIGINT PRIMARY KEY, flight_amount VARCHAR(255))");
+                sql.execute("INSERT INTO trip_item VALUES (1, '123.4500'), (2, '0.0000000001'), (3, NULL)");
+                var context = org.mockito.Mockito.mock(org.flywaydb.core.api.migration.Context.class);
+                org.mockito.Mockito.when(context.getConnection()).thenReturn(connection);
+                new db.migration.V4__flight_amount_decimal().migrate(context);
+                try (var rows = sql.executeQuery("SELECT flight_amount FROM trip_item ORDER BY id")) {
+                    assertEquals(java.sql.Types.DECIMAL, rows.getMetaData().getColumnType(1));
+                    assertTrue(rows.next()); assertEquals(0, new java.math.BigDecimal("123.4500").compareTo(rows.getBigDecimal(1)));
+                    assertTrue(rows.next()); assertEquals(0, new java.math.BigDecimal("0.0000000001").compareTo(rows.getBigDecimal(1)));
+                    assertTrue(rows.next()); org.junit.jupiter.api.Assertions.assertNull(rows.getBigDecimal(1));
+                }
+            } finally {
+                sql.execute("DROP TEMPORARY TABLE IF EXISTS trip_item");
+            }
+        }
     }
 
     @Test
@@ -252,6 +274,40 @@ class TripShieldIntegrationTest {
                         .content(tripJson(traveler, "Invalid itinerary", start, start.minusDays(1))))
                 .andExpect(status().isBadRequest());
         org.junit.jupiter.api.Assertions.assertEquals(1, trips.count());
+    }
+
+    @Test
+    void bookingRequestNotifiesCoordinatorAndEmailsOnlyOnceOnRetry() throws Exception {
+        String coordinator = coordinatorToken();
+        String email = email();
+        String traveler = register(email);
+        String key = UUID.randomUUID().toString();
+        String payload = tripJson(email, "Request", null, null);
+        for (int i = 0; i < 2; i++) {
+            mvc.perform(post("/api/trips").header("Idempotency-Key", key).header("Authorization", bearer(traveler))
+                    .contentType(MediaType.APPLICATION_JSON).content(payload)).andExpect(status().isCreated());
+        }
+        mvc.perform(get("/api/notifications").header("Authorization", bearer(coordinator)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.unreadCount").value(1))
+                .andExpect(jsonPath("$.items[0].type").value("BOOKING_REQUESTED"));
+        assertEquals(1, outbox.count());
+        emailAlerts.deliverDue();
+        ArgumentCaptor<SimpleMailMessage> message = ArgumentCaptor.forClass(SimpleMailMessage.class);
+        verify(mailSender).send(message.capture());
+        assertEquals("booking-alert@example.test", message.getValue().getTo()[0]);
+        assertTrue(message.getValue().getSubject().contains("booking request"));
+    }
+
+    @Test
+    void firstCoordinatorLoginShowsEarlierRequests() throws Exception {
+        String email = email();
+        String traveler = register(email);
+        mvc.perform(post("/api/trips").header("Idempotency-Key", UUID.randomUUID().toString()).header("Authorization", bearer(traveler))
+                .contentType(MediaType.APPLICATION_JSON).content(tripJson(email, "Earlier request", null, null))).andExpect(status().isCreated());
+        String coordinator = coordinatorToken();
+        mvc.perform(get("/api/notifications").header("Authorization", bearer(coordinator)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.unreadCount").value(1))
+                .andExpect(jsonPath("$.items[0].type").value("BOOKING_REQUESTED"));
     }
 
     @Test

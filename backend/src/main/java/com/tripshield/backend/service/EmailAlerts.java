@@ -16,6 +16,9 @@ public class EmailAlerts {
     private final ObjectProvider<JavaMailSender> sender;
     private final OutboxClaims claims;
     @Value("${tripshield.alert.to:}") private String to;
+    @Value("${tripshield.booking.email.to:${tripshield.coordinator.email:}}") private String bookingRecipient;
+    @Value("${tripshield.booking.email.enabled:true}") private boolean bookingEnabled;
+    @Value("${tripshield.outbox.booking-only:false}") private boolean bookingOnly;
     @Value("${spring.mail.username:}") private String from;
 
     public EmailAlerts(NotificationOutboxRepository outbox, ObjectProvider<JavaMailSender> sender, OutboxClaims claims) {
@@ -32,9 +35,24 @@ public class EmailAlerts {
         outbox.save(job);
     }
 
+    public void bookingRequested(Trip trip) {
+        NotificationOutbox job = new NotificationOutbox();
+        job.tripId = trip.id; job.recipient = bookingRecipient;
+        job.subject = "TripShield booking request: trip #" + trip.id;
+        job.body = "Traveler: " + trip.traveler + " (" + trip.travelerEmail + ")\nRoute: " + trip.origin + " to " + trip.destination
+                + "\nDates: " + trip.startDate + " to " + trip.endDate + "\nReview this request in TripShield.";
+        if (!bookingEnabled || bookingRecipient.isBlank() || from.isBlank()) job.status = "SKIPPED";
+        outbox.save(job);
+    }
+
     public void deliverDue() {
-        if (to.isBlank() || from.isBlank() || sender.getIfAvailable() == null) return;
-        for (NotificationOutbox due : outbox.findTop20ByStatusInAndNextAttemptAtBeforeOrderByNextAttemptAtAsc(java.util.List.of("PENDING", "SENDING"), Instant.now().plusMillis(1))) {
+        if (from.isBlank() || sender.getIfAvailable() == null) return;
+        var statuses = java.util.List.of("PENDING", "SENDING");
+        var now = Instant.now().plusMillis(1);
+        var dueJobs = bookingOnly
+                ? outbox.findTop20ByStatusInAndNextAttemptAtBeforeAndRecipientAndSubjectStartingWithOrderByNextAttemptAtAsc(statuses, now, bookingRecipient, "TripShield booking request: trip #")
+                : outbox.findTop20ByStatusInAndNextAttemptAtBeforeOrderByNextAttemptAtAsc(statuses, now);
+        for (NotificationOutbox due : dueJobs) {
             NotificationOutbox job = claims.claim(due.id);
             if (job == null) continue;
             SimpleMailMessage message = new SimpleMailMessage();

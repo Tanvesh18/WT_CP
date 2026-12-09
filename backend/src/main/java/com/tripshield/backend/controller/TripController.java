@@ -67,7 +67,7 @@ public class TripController {
             this(kind,title,location,startsAt,endsAt,flightSource,flightOfferId,flightAmount,flightCurrency,flightExpiresAt,null,null);
         }
     }
-    public record TripInput(@NotBlank @Size(max=180) String traveler, @NotBlank @jakarta.validation.constraints.Email @Size(max=255) String travelerEmail, @NotBlank @Size(max=180) String origin, @NotBlank @Size(max=180) String destination, String originAirportCode, String destinationAirportCode,
+    public record TripInput(@NotBlank @Size(max=180) String traveler, @NotBlank @jakarta.validation.constraints.Email @jakarta.validation.constraints.Pattern(regexp="^[^@\\s]+@(?=[A-Za-z0-9-]*[A-Za-z])[A-Za-z0-9-]+(?:\\.[A-Za-z0-9-]+)*\\.[A-Za-z]{2,}$", message="Enter a valid email address with a letter-based domain ending") @Size(max=255) String travelerEmail, @NotBlank @Size(max=180) String origin, @NotBlank @Size(max=180) String destination, String originAirportCode, String destinationAirportCode,
                             @NotNull LocalDate startDate, @NotNull LocalDate endDate,
                             @NotEmpty List<@Valid ItemInput> items, Long travelerUserId, BigDecimal estimatedBudget, String budgetCurrency) {
         public TripInput(String traveler, String travelerEmail, String origin, String destination, String originAirportCode, String destinationAirportCode, LocalDate startDate, LocalDate endDate, List<ItemInput> items) {
@@ -75,7 +75,7 @@ public class TripController {
         }
     }
     public record EditItemInput(Long id, @NotBlank String kind, @NotBlank @Size(max=180) String title, @NotBlank @Size(max=180) String location, @NotNull LocalDateTime startsAt, @NotNull LocalDateTime endsAt, String flightSource, String flightOfferId, String flightAmount, String flightCurrency, String flightExpiresAt, BigDecimal estimatedCost, String costCurrency) {}
-    public record EditTripInput(@NotBlank @Size(max=180) String traveler, @NotBlank @jakarta.validation.constraints.Email @Size(max=255) String travelerEmail, @NotBlank @Size(max=180) String origin, @NotBlank @Size(max=180) String destination, String originAirportCode, String destinationAirportCode, @NotNull LocalDate startDate, @NotNull LocalDate endDate, List<@Valid EditItemInput> items) {}
+    public record EditTripInput(@NotBlank @Size(max=180) String traveler, @NotBlank @jakarta.validation.constraints.Email @jakarta.validation.constraints.Pattern(regexp="^[^@\\s]+@(?=[A-Za-z0-9-]*[A-Za-z])[A-Za-z0-9-]+(?:\\.[A-Za-z0-9-]+)*\\.[A-Za-z]{2,}$", message="Enter a valid email address with a letter-based domain ending") @Size(max=255) String travelerEmail, @NotBlank @Size(max=180) String origin, @NotBlank @Size(max=180) String destination, String originAirportCode, String destinationAirportCode, @NotNull LocalDate startDate, @NotNull LocalDate endDate, List<@Valid EditItemInput> items) {}
     public record ItemView(Long id, String kind, String title, String location, LocalDateTime startsAt,
                            LocalDateTime endsAt, String status, String changeNote, String flightSource, String flightOfferId, String flightAmount, String flightCurrency, String flightExpiresAt, String flightOriginTimeZone, String flightDestinationTimeZone, Integer flightDurationMinutes, Integer flightStops, String flightOperatingCarriers, String flightRouteJson, BigDecimal estimatedCost, String costCurrency) {}
     public record TripView(Long id, String traveler, String travelerEmail, String origin, String destination, String originAirportCode, String destinationAirportCode, LocalDate startDate,
@@ -140,6 +140,10 @@ public class TripController {
         Trip saved = trips.saveAndFlush(trip);
         TripCreateKey key = new TripCreateKey(); key.actorUserId = actor.id; key.requestKey = requestKey; key.requestHash = fingerprint; key.tripId = saved.id; createKeys.save(key);
         event(saved.id, null, travelerRequest ? "BOOKING_REQUESTED" : "TRIP_CREATED", "Trip created for " + saved.traveler, Map.of("status", saved.lifecycle));
+        if (travelerRequest) {
+            notifications.bookingRequested(saved);
+            emailAlerts.bookingRequested(saved);
+        }
         return view(saved);
     }
 
@@ -316,7 +320,7 @@ public class TripController {
         replacement.estimatedCost = option.estimatedCost; replacement.costCurrency = option.currency;
         if (option.source != null) {
             replacement.flightSource = option.source; replacement.flightOfferId = option.flightOfferId;
-            replacement.flightAmount = option.estimatedCost.toPlainString(); replacement.flightCurrency = option.currency;
+            replacement.flightAmount = option.estimatedCost; replacement.flightCurrency = option.currency;
             replacement.flightExpiresAt = option.flightExpiresAt; replacement.flightOriginTimeZone = option.flightOriginTimeZone;
             replacement.flightDestinationTimeZone = option.flightDestinationTimeZone; replacement.flightDurationMinutes = option.flightDurationMinutes;
             replacement.flightStops = option.flightStops; replacement.flightOperatingCarriers = option.flightOperatingCarriers;
@@ -410,7 +414,7 @@ public class TripController {
                         flightInstant(option.startsAt, option.flightOriginTimeZone)).toMinutes();
                 option.arrivalDelayMinutes = arrivalDelay(item, option);
                 option.costDifference = item.flightCurrency != null && item.flightCurrency.equals(option.currency) && item.flightAmount != null
-                        ? option.estimatedCost.subtract(new java.math.BigDecimal(item.flightAmount)) : null;
+                        ? option.estimatedCost.subtract(item.flightAmount) : null;
                 if (planner.fits(trip, item, option)) { alternatives.save(option); count++; }
             }
             return count == 0 ? "No usable replacement flights fit this route, disruption delay, and trip window."
@@ -460,7 +464,7 @@ public class TripController {
         item.title = offer.title(); item.location = offer.origin() + " → " + offer.destination();
         item.startsAt = flightLocalTime(offer.departingAt(), offer.originTimeZone());
         item.endsAt = flightLocalTime(offer.arrivingAt(), offer.destinationTimeZone());
-        item.flightSource = offer.source(); item.flightOfferId = offer.id(); item.flightAmount = offer.totalAmount();
+        item.flightSource = offer.source(); item.flightOfferId = offer.id(); item.flightAmount = new BigDecimal(offer.totalAmount());
         item.flightCurrency = offer.totalCurrency(); item.flightExpiresAt = offer.expiresAt();
         item.flightOriginTimeZone = offer.originTimeZone(); item.flightDestinationTimeZone = offer.destinationTimeZone();
         item.flightDurationMinutes = offer.durationMinutes(); item.flightStops = offer.stops();
@@ -534,7 +538,7 @@ public class TripController {
     }
     private ItemView itemView(TripItem item) {
         return new ItemView(item.id, item.kind, item.title, item.location, item.startsAt,
-                item.endsAt, item.status, item.changeNote, item.flightSource, item.flightOfferId, item.flightAmount, item.flightCurrency, item.flightExpiresAt, item.flightOriginTimeZone, item.flightDestinationTimeZone, item.flightDurationMinutes, item.flightStops, item.flightOperatingCarriers, item.flightRouteJson, item.estimatedCost, item.costCurrency);
+                item.endsAt, item.status, item.changeNote, item.flightSource, item.flightOfferId, item.flightAmount == null ? null : item.flightAmount.stripTrailingZeros().toPlainString(), item.flightCurrency, item.flightExpiresAt, item.flightOriginTimeZone, item.flightDestinationTimeZone, item.flightDurationMinutes, item.flightStops, item.flightOperatingCarriers, item.flightRouteJson, item.estimatedCost, item.costCurrency);
     }
     private TripView view(Trip trip) {
         List<ItemView> items = trip.items.stream().sorted(Comparator.comparing(i -> i.startsAt)).map(this::itemView).toList();
@@ -571,7 +575,7 @@ public class TripController {
         FlightController.FlightOffer offer = flights.verifiedOffer(item.flightOfferId);
         if (!item.flightOfferId.equals(offer.id())) throw new ResponseStatusException(HttpStatus.CONFLICT, "Flight offer ID changed. Refresh the trip before approval.");
         if (!offer.source().equals(item.flightSource) || !offer.totalCurrency().equals(item.flightCurrency)
-                || new BigDecimal(offer.totalAmount()).compareTo(new BigDecimal(item.flightAmount)) != 0
+                || new BigDecimal(offer.totalAmount()).compareTo(item.flightAmount) != 0
                 || !flightInstant(offer.departingAt(), offer.originTimeZone()).equals(flightInstant(item.startsAt, item.flightOriginTimeZone))
                 || !flightInstant(offer.arrivingAt(), offer.destinationTimeZone()).equals(flightInstant(item.endsAt, item.flightDestinationTimeZone)))
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Flight offer changed. Refresh the trip before approval.");

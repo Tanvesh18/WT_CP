@@ -55,6 +55,12 @@ public class Access {
                 .orElseThrow(() -> unauthorized("Account unavailable"));
     }
 
+    public Instant expiresAt(String token) {
+        return sessions.findByTokenHash(hash(token)).map(session -> session.expiresAt).orElse(null);
+    }
+
+    public Instant currentExpiresAt() { return expiresAt(sessionToken()); }
+
     public void logout() {
         String token = optionalSessionToken();
         if (token == null) return;

@@ -24,7 +24,8 @@ public class TripItem {
     public Long replacesItemId;
     public String flightSource;
     public String flightOfferId;
-    public String flightAmount;
+    @Column(precision = 38, scale = 10)
+    public BigDecimal flightAmount;
     public String flightCurrency;
     public String flightExpiresAt;
     public String flightOriginTimeZone;
